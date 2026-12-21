@@ -34,7 +34,7 @@ public class SoftenerHistoryService {
 
     private final SoftenerRepository softenerRepository;
     private final Clock clock;
-    private final OneAtATime oneAtATime = new OneAtATime();
+    private final OneAtATime oneAtATime;
 
     public Mono<SoftenerHistoryReply> history(final String metricName, final String fromText, final String toText) {
         return Mono.fromSupplier(() -> {

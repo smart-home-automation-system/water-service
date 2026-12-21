@@ -33,7 +33,7 @@ class SoftenerHistoryServiceTest {
     private static final ZoneId HOUSE = ZoneId.of("Europe/Warsaw");
     private final SoftenerRepository repository = mock(SoftenerRepository.class);
     private final SoftenerHistoryService sut = new SoftenerHistoryService(repository,
-        Clock.fixed(Instant.parse("2026-11-09T09:00:00Z"), HOUSE));
+        Clock.fixed(Instant.parse("2026-11-09T09:00:00Z"), HOUSE), new OneAtATime());
 
     @Test
     void should_answer_the_history_of_a_metric() {

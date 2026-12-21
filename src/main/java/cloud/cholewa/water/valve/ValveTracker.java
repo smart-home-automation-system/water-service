@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicReference;
 //state. A message and a read are the valve as it was at their arrival, so the later one wins. Which component is which
 //value is the key of the virtual component of the Neo Smart Water Valve (Shelly X XT1, firmware 2.0.1): boolean:200 the
 //valve, number:200 the flow rate, number:201 the pressure, number:202 the water temperature, object:200 the counter.
-//Every flow rate (HAS-320, in l/min) and every state of the valve (HAS-321) is also handed to the listeners as it arrives
+//Every flow rate (HAS-320, in l/min), every state of the valve (HAS-321) and every pressure (HAS-618, in kPa) is also
+//handed to the listeners as it arrives
 @Slf4j
 @Component
 public class ValveTracker {
@@ -77,6 +78,9 @@ public class ValveTracker {
         });
         if (status instanceof NumberStatus rate && index == FLOW_RATE && rate.getValue() != null) {
             listeners.forEach(listener -> listener.flow(litres(rate.getValue()), now));
+        }
+        if (status instanceof NumberStatus pressure && index == PRESSURE && pressure.getValue() != null) {
+            listeners.forEach(listener -> listener.pressure(pressure.getValue(), now));
         }
         if (status instanceof BooleanStatus valve && index == STATE && valve.getValue() != null) {
             listeners.forEach(listener -> listener.state(valve.getValue(), now));

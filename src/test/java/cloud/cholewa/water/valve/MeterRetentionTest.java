@@ -2,6 +2,7 @@ package cloud.cholewa.water.valve;
 
 import cloud.cholewa.water.database.repository.SoftenerRepository;
 import cloud.cholewa.water.database.repository.WaterMeterRepository;
+import cloud.cholewa.water.database.repository.WaterPressureRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
@@ -27,8 +28,10 @@ class MeterRetentionTest {
 
     private final WaterMeterRepository repository = mock(WaterMeterRepository.class);
     private final SoftenerRepository softener = mock(SoftenerRepository.class);
+    private final WaterPressureRepository pressure = mock(WaterPressureRepository.class);
     private final AtomicReference<Instant> now = new AtomicReference<>(NIGHT);
-    private final MeterRetention sut = new MeterRetention(repository, softener, new MeterRetentionProperties(Duration.ofDays(730)),
+    private final MeterRetention sut = new MeterRetention(repository, softener, pressure,
+        new MeterRetentionProperties(Duration.ofDays(730)),
         new Clock() {
             @Override
             public ZoneId getZone() {
@@ -50,6 +53,18 @@ class MeterRetentionTest {
     void setUp() {
         when(softener.deleteReadingsBefore(any())).thenReturn(Mono.just(0L));
         when(softener.deleteRegenerationsBefore(any())).thenReturn(Mono.just(0L));
+        when(pressure.deleteBefore(any())).thenReturn(Mono.just(0L));
+    }
+
+    //HAS-618: the minutes of the pressure go with the same bound, after the others failed too
+    @Test
+    void should_delete_the_minutes_of_the_pressure_older_than_the_retention() {
+        when(repository.deleteReadingsBefore(any())).thenReturn(Mono.error(new IllegalStateException("database down")));
+        when(softener.deleteRegenerationsBefore(any())).thenReturn(Mono.error(new IllegalStateException("database down")));
+
+        sut.purge().as(StepVerifier::create).verifyComplete();
+
+        verify(pressure).deleteBefore(LocalDateTime.of(2024, 11, 5, 3, 25));
     }
 
     //HAS-398: the readings and the regenerations of the softener go with the same bound, each table on its own - a failed
