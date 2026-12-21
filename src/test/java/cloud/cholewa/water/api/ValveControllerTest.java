@@ -4,8 +4,10 @@ import cloud.cholewa.water.command.ValveCommandService;
 import cloud.cholewa.water.config.ExceptionHandlerConfig;
 import cloud.cholewa.water.infrastructure.error.ValveException;
 import cloud.cholewa.water.model.CounterReply;
+import cloud.cholewa.water.model.PressureHistoryReply;
 import cloud.cholewa.water.model.ValveCommandReply;
 import cloud.cholewa.water.model.ValveReply;
+import cloud.cholewa.water.service.PressureHistoryService;
 import cloud.cholewa.water.service.ValveService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,7 +18,9 @@ import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.mockito.Mockito.when;
 
@@ -33,6 +37,40 @@ class ValveControllerTest {
 
     @MockitoBean
     private ValveCommandService valveCommandService;
+
+    @MockitoBean
+    private PressureHistoryService pressureHistoryService;
+
+    //GET /pressure/history (HAS-618): the contract of the pressure chart of the dashboard - bar with two decimals
+    @Test
+    void should_answer_the_history_of_the_pressure() {
+        final LocalDateTime from = LocalDateTime.of(2026, 12, 20, 0, 0);
+        when(pressureHistoryService.history("2026-12-20T00:00", "2026-12-21T00:00"))
+            .thenReturn(Mono.just(new PressureHistoryReply(from, from.plusDays(1), 300, List.of(
+                new PressureHistoryReply.Point(from, new BigDecimal("3.10"), new BigDecimal("4.97"),
+                    new BigDecimal("4.34"))))));
+
+        webTestClient.get()
+            .uri("/pressure/history?from=2026-12-20T00:00&to=2026-12-21T00:00")
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody().json("""
+                {"from": "2026-12-20T00:00:00", "to": "2026-12-21T00:00:00", "bucketSeconds": 300,
+                 "points": [{"at": "2026-12-20T00:00:00", "min": 3.10, "max": 4.97, "avg": 4.34}]}
+                """, JsonCompareMode.STRICT);
+    }
+
+    @Test
+    void should_refuse_a_range_of_the_pressure_with_its_code() {
+        when(pressureHistoryService.history(null, null))
+            .thenReturn(Mono.error(ValveException.invalidRange("from is required")));
+
+        webTestClient.get()
+            .uri("/pressure/history")
+            .exchange()
+            .expectStatus().isBadRequest()
+            .expectBody().jsonPath("$.errors[0].code").isEqualTo("INVALID_RANGE");
+    }
 
     //POST /valve (HAS-321): 202 with what was taken - taken is not done, the read says when it was confirmed
     @Test

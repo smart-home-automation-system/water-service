@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -115,7 +116,7 @@ class ValveTrackerTest {
     //every flow rate goes to the listener as it arrives, in l/min; the last will and a reset forget the flow (HAS-320)
     @Test
     void should_hand_every_flow_rate_to_the_listener_and_tell_it_to_forget() {
-        final List<String> heard = new java.util.ArrayList<>();
+        final List<String> heard = new ArrayList<>();
         final ValveTracker tracker = new ValveTracker(Clock.fixed(NOW, HOUSE), new ValveListener() {
             @Override
             public void flow(final double litresPerMinute, final LocalDateTime at) {
@@ -136,6 +137,25 @@ class ValveTrackerTest {
         tracker.reset();
 
         assertThat(heard).containsExactly("12.3 at " + AT, "forget", "forget");
+    }
+
+    //every pressure goes to the listener as it arrives, in kPa (HAS-618); a report without a value is none
+    @Test
+    void should_hand_every_pressure_to_the_listener() {
+        final List<String> heard = new ArrayList<>();
+        final ValveTracker tracker = new ValveTracker(Clock.fixed(NOW, HOUSE), new ValveListener() {
+            @Override
+            public void pressure(final double kilopascals, final LocalDateTime at) {
+                heard.add(kilopascals + " at " + at);
+            }
+        });
+
+        tracker.report(201, NumberStatus.builder().value(495.04).build());
+        tracker.report(201, NumberStatus.builder().build());
+        tracker.report(200, NumberStatus.builder().value(0.0123).build());
+        tracker.report(202, NumberStatus.builder().value(12.9).build());
+
+        assertThat(heard).containsExactly("495.04 at " + AT);
     }
 
     //the first of by_minute is the litres of the last whole minute

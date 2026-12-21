@@ -4,6 +4,9 @@ import cloud.cholewa.shelly.model.BooleanStatus;
 import cloud.cholewa.shelly.model.NumberStatus;
 import cloud.cholewa.shelly.model.ObjectStatus;
 import cloud.cholewa.water.database.repository.WaterMeterRepository;
+import cloud.cholewa.water.database.repository.WaterPressureRepository;
+import cloud.cholewa.water.valve.PressureMinutes.PressureMinute;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -20,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -31,10 +35,13 @@ class ValveSnapshotTest {
     private static final Instant REPORTED = Instant.parse("2026-11-04T18:51:20Z");
     private static final LocalDateTime REPORTED_AT = LocalDateTime.of(2026, 11, 4, 19, 51, 20);
 
-    private final ValveTracker tracker = new ValveTracker(Clock.fixed(REPORTED, HOUSE));
+    private final PressureMinutes minutes = new PressureMinutes();
+    private final ValveTracker tracker = new ValveTracker(Clock.fixed(REPORTED, HOUSE), minutes);
     private final WaterMeterRepository repository = mock(WaterMeterRepository.class);
+    private final WaterPressureRepository pressureRepository = mock(WaterPressureRepository.class);
     private final AtomicReference<Instant> now = new AtomicReference<>(REPORTED.plusSeconds(30));
     private final ValveSnapshot sut = new ValveSnapshot(tracker, new ValveProperties(Duration.ofMinutes(5)), repository,
+        minutes, pressureRepository,
         new Clock() {
             @Override
             public ZoneId getZone() {
@@ -51,6 +58,11 @@ class ValveSnapshotTest {
                 return now.get();
             }
         });
+
+    @BeforeEach
+    void setUp() {
+        when(pressureRepository.recordMinute(any())).thenReturn(Mono.empty());
+    }
 
     @Test
     void should_store_the_counter_and_the_valve() {
@@ -130,6 +142,57 @@ class ValveSnapshotTest {
             .expectNoEvent(ValveSnapshot.LIMIT.minusSeconds(1))
             .thenAwait(Duration.ofSeconds(1))
             .verifyComplete();
+    }
+
+    //HAS-618: the ended minutes of the pressure, a row each - the running minute waits for its end
+    @Test
+    void should_store_the_ended_minutes_of_the_pressure() {
+        minutes.pressure(495.0, REPORTED_AT.minusMinutes(1));
+        minutes.pressure(480.0, REPORTED_AT.minusMinutes(1).plusSeconds(20));
+        minutes.pressure(500.0, REPORTED_AT);
+
+        sut.snapshot().as(StepVerifier::create).verifyComplete();
+
+        verify(pressureRepository).recordMinute(
+            new PressureMinute(LocalDateTime.of(2026, 11, 4, 19, 50), 480.0, 495.0, 487.5, 2));
+        verify(pressureRepository, times(1)).recordMinute(any());
+
+        now.set(REPORTED.plusSeconds(60));
+        sut.snapshot().as(StepVerifier::create).verifyComplete();
+
+        verify(pressureRepository).recordMinute(
+            new PressureMinute(LocalDateTime.of(2026, 11, 4, 19, 51), 500.0, 500.0, 500.0, 1));
+        verify(pressureRepository, times(2)).recordMinute(any());
+    }
+
+    //a minute without a report writes no row; a failed write is a WARN and the minute is not written again
+    @Test
+    void should_store_no_pressure_without_a_report_and_drop_what_failed() {
+        sut.snapshot().as(StepVerifier::create).verifyComplete();
+
+        verifyNoInteractions(pressureRepository);
+
+        minutes.pressure(495.0, REPORTED_AT.minusMinutes(1));
+        when(pressureRepository.recordMinute(any())).thenReturn(Mono.error(new IllegalStateException("database down")));
+
+        sut.snapshot().as(StepVerifier::create).verifyComplete();
+        sut.snapshot().as(StepVerifier::create).verifyComplete();
+
+        verify(pressureRepository, times(1)).recordMinute(any());
+    }
+
+    //the counter and the valve failing never keep the pressure
+    @Test
+    void should_store_the_pressure_when_the_other_tables_fail() {
+        report();
+        minutes.pressure(495.0, REPORTED_AT.minusMinutes(1));
+        when(repository.recordCounter(any(), any())).thenReturn(Mono.error(new IllegalStateException("database down")));
+        when(repository.recordStatus(any(), any(), any(), any(), any()))
+            .thenReturn(Mono.error(new IllegalStateException("database down")));
+
+        sut.snapshot().as(StepVerifier::create).verifyComplete();
+
+        verify(pressureRepository).recordMinute(any());
     }
 
     private void report() {

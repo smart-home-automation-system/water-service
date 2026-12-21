@@ -9,7 +9,7 @@ the consumption by day, week, month and year on `GET /home/water/consumption`; s
 the waterworks compared with what the house measured, and the daily history imported from the Shelly cloud; since HAS-319
 the alarms of the mains, the valve and frost, and since HAS-320 those of the flow - high, continuous, in an empty house; since
 HAS-404 the circulation pump of the hot water (relay 1 of the Shelly Uni): its state and a manual start, and since HAS-405 its
-automation (the motion and the lights of the bathrooms, comfort windows); since HAS-397 the water softener, read from the iQua cloud, and since HAS-398 its history, days and regenerations, since HAS-399 its alerts - and its regeneration no longer raises the flow alarms, since HAS-400 a regeneration on demand, since HAS-401 its live flow.
+automation (the motion and the lights of the bathrooms, comfort windows); since HAS-397 the water softener, read from the iQua cloud, and since HAS-398 its history, days and regenerations, since HAS-399 its alerts - and its regeneration no longer raises the flow alarms, since HAS-400 a regeneration on demand, since HAS-401 its live flow; since HAS-618 the history of the pressure of the valve by the minute.
 
 Part of the smart-home-automation-system organization — org-wide conventions, the
 repository map and working rules come from the workspace-level context
@@ -17,7 +17,7 @@ repository map and working rules come from the workspace-level context
 repository themselves; Claude's default role here is analysis, code review and security
 review - the owner had Claude implement the readings of the water valve (HAS-316), the consumption
 (HAS-317), the bills (HAS-318), the alarms (HAS-319, HAS-320), the command of the valve (HAS-321) and the circulation pump
-(HAS-404, HAS-405) and the water softener (HAS-397 - HAS-401) and reviews them
+(HAS-404, HAS-405), the water softener (HAS-397 - HAS-401) and the pressure history (HAS-618) and reviews them
 in IntelliJ.
 
 ## Role in the system
@@ -38,7 +38,7 @@ in IntelliJ.
 - Publishes: the alarms of the valve to the `notification` exchange of `/notification` (user `notification`,
   `notification-rabbitmq-password`), categories `alert` and `info` (HAS-319).
 - Owns its own database, `home-automation-water` — the append-only `temperature`, indexed on
-  `updated_at` (`V2`), the tables of the valve (`V3`) and of the softener (`V9`, HAS-398).
+  `updated_at` (`V2`), the tables of the valve (`V3`), of the softener (`V9`, HAS-398) and of the pressure (`V11`, HAS-618).
 - Uses libraries: `cholewa-commons`, `smart-home-sdk` (`SystemActiveReply`, `SmartDevice`),
   `shelly-client` (the sensor models; the valve with `ShellyRpcClient` and `ShellyMqttDecoder`).
 - It is the scaffold for **new** services (the `new-service` skill copies its pom,
@@ -51,8 +51,9 @@ in IntelliJ.
   skipped.
 - Local run: `home,local` Spring profiles, port `6006` (Actuator `8006`); in-cluster port
   `6200`, Actuator `8200`. Needs PostgreSQL (`database.*`, Flyway runs at startup).
-- Spring Boot **4.1.2** with logbook 4.2.0; `cholewa-commons` 1.13.0, `smart-home-sdk` 1.18.0,
-  `shelly-client` 2.7.0 (bumped with HAS-397; the timer of a relay of 2.6.0 since HAS-404) **with its beans on** since HAS-316 (`ShellyRpcClient`, `ShellyGen1Client`,
+- Spring Boot **4.2.1** with logbook 4.2.0; `cholewa-commons` 2.0.0, `smart-home-sdk` 1.31.0,
+  `shelly-client` 2.9.0 (bumped with HAS-618 - Boot 4.2 moved the RabbitMQ support to `spring-boot-starter-rabbitmq`
+  and `org.springframework.boot.rabbitmq.autoconfigure`; the timer of a relay of 2.6.0 since HAS-404) **with its beans on** since HAS-316 (`ShellyRpcClient`, `ShellyGen1Client`,
   `ShellyMqttDecoder` - pinned by `WaterServiceApplicationTest`); own libraries on the latest releases, as
   the org rule asks of every service task.
 - A local run needs `rabbitmq-password` (any value without a broker - the listener then retries in the
@@ -454,6 +455,24 @@ in IntelliJ.
       reading in memory (`SoftenerTracker.live`) - **never stored**, a frame older than the reading changes nothing. The capture
       had only a flow of 0 - the flow moving with a tap open is checked after the deploy (DoD).
     - `/live` is throttled by the cloud: 429 is `429 LIVE_THROTTLED`, never retried. `GET /softener` has `live` / `liveUntil`.
+  - **The pressure history** (HAS-618, `PressureMinutes`, `WaterPressureRepository`, `PressureHistoryService`, V11
+    `water_pressure_reading`) - what is easy to break:
+    - **Every report of `number:201` counts** - `ValveTracker` hands it to `ValveListener.pressure` (kPa) as it arrives, MQTT
+      on a change and the RPC read of every minute; `PressureMinutes` keeps min, max, the average and the samples of each
+      minute of the house in memory - a short fall while water is taken stays in the minimum.
+    - `ValveSnapshot` takes out **every minute but the running one** (not "before now": the house time goes back an hour
+      in October) and writes a row each, after the counter and the status. Taken before written: a failed write is one
+      WARN and the minutes are gone, never piled up while the database is down. A minute without a report has no row -
+      missing is never 0; the last will and another valve forget what was gathered; a restart loses the running minute.
+    - `GET /home/water/pressure/history?from=&to=` - the rules of `SoftenerRange` (at most 366 days, 5 min / 30 min / 2 h /
+      1 day, `INVALID_RANGE` with its reason); a bucket keeps the lowest and the highest report, its average weighs each
+      minute by its samples; bar with 2 decimals by a `BigDecimal` shift. One statement through the index, cut off after
+      10 s, **one at a time with the softener history** - `OneAtATime` is one bean shared by both since HAS-618.
+    - Retention: `MeterRetention` (03:25) deletes it with `water.meter.retention`, one statement, its own WARN; about 1 440
+      rows a day. Pinned by `PressureMinutesTest`, `ValveSnapshotTest`, `WaterPressureRepositoryTest` (Testcontainers).
+    - **Rehearsed** (2026-12-21): the released 0.19.0 image applied V1-V10 on a throwaway PostgreSQL 16 with SSL (a user
+      with `USAGE, CREATE` on `public` only), the new jar V11; with a year of minutes (526 000 rows) a day answered in
+      0.02 s (282 buckets of 5 min, a 30-minute gap left out) and a year in days in 0.26 s.
   - **Rehearsed** (2026-11-04): the released 0.6.1 image applied V1-V2 on a throwaway PostgreSQL with SSL (a user
     with `USAGE, CREATE` on `public` only), the new jar V3 with the real valve and the registry through a
     port-forward, no broker: `/valve` answered the valve within 10 s, a row of the counter a change, the same
