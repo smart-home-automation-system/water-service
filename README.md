@@ -11,7 +11,7 @@
 
 ![GitHub top language](https://img.shields.io/github/languages/top/smart-home-automation-system/water-service?style=plastic)
 ![Java](https://img.shields.io/badge/java-21-yellow?style=plastic)
-![SpringBoot](https://img.shields.io/badge/SpringBoot-4.1.2-blue?style=plastic)
+![SpringBoot](https://img.shields.io/badge/SpringBoot-4.2.1-blue?style=plastic)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=smart-home-automation-system_water-service&metric=coverage)](https://sonarcloud.io/summary/new_code?id=smart-home-automation-system_water-service)
 [![Lines of Code](https://sonarcloud.io/api/project_badges/measure?project=smart-home-automation-system_water-service&metric=ncloc)](https://sonarcloud.io/summary/new_code?id=smart-home-automation-system_water-service)
 
@@ -42,7 +42,8 @@ the broker (`device.prod.water` on `/device`) and reads them over the RPC of the
 minute, keeps them in memory, stores the counter whenever it changes and serves the valve on
 `GET /home/water/valve`. The valve itself comes from the device registry of `database-service`
 (the kind `water valve`). From the stored counter it answers the consumption by day, week, month
-and year on `GET /home/water/consumption` (HAS-317).
+and year on `GET /home/water/consumption` (HAS-317). The pressure is stored by the minute - its
+lowest, highest and average report - and served as a history on `GET /home/water/pressure/history` (HAS-618).
 
 It tells the household on Discord (the `alert` and `info` categories of `notification-service`)
 when the valve shows trouble (HAS-319), judged every minute from what is known of the valve:
@@ -176,6 +177,7 @@ the gateway, the writes are not authenticated - access is LAN / VPN only.
 | `GET` | `/home/water/temperature/history?from=&to=` | The stored temperatures over a range, averaged into buckets — see below. |
 | `GET` | `/home/water/valve` | The water valve now — see below. |
 | `POST` | `/home/water/valve?state=open|close&source=` | Close or open the valve — see below. |
+| `GET` | `/home/water/pressure/history?from=&to=` | The stored pressure of the valve over a range, in buckets — see below. |
 | `GET` | `/home/water/consumption?range=&at=` | The water used by day, week, month or year, with the period before — see below. |
 | `GET`, `PUT` | `/home/water/consumption/imported` | The daily consumption imported from the Shelly cloud — see below. |
 | `GET`, `POST`, `PUT`, `DELETE` | `/home/water/bills`, `/home/water/bills/{id}` | The bills of the waterworks with what the house measured — see below. |
@@ -239,6 +241,28 @@ never repeated - and answers `202` with what was taken:
   it read "Water valve failed" before) when the valve refused the command (its status alone in `details`) or did
   not answer within 15 s - a command not answered may still have been carried out, so it is stored
   and waits for its report too; `503` `REGISTRY_UNAVAILABLE` / `404` `NOT_FOUND_VALVE` as above.
+
+`GET /home/water/pressure/history?from=2026-12-20T00:00&to=2026-12-21T00:00` answers the pressure of the valve over a
+range (HAS-618):
+
+```json
+{
+  "from": "2026-12-20T00:00:00",
+  "to": "2026-12-21T00:00:00",
+  "bucketSeconds": 300,
+  "points": [{"at": "2026-12-20T00:00:00", "min": 3.10, "max": 4.97, "avg": 4.34}]
+}
+```
+
+- Every report of `number:201` - a message of the broker on a change and the read of every minute - is gathered into
+  its minute of the house, stored as the lowest, the highest and the average report (`water_pressure_reading`, `V11`,
+  kPa as the device reports them; kept 730 days). A minute in which the valve was not heard has no row.
+- `from` and `to` are `YYYY-MM-DDTHH:MM[:SS]` of the house, `from` included, `to` not, at most 366 days apart; the
+  bucket is chosen by the service: 5 min up to 2 days, 30 min up to 8, 2 h up to 31, a day beyond. Anything else is
+  `400` `INVALID_RANGE` with its reason.
+- `points` - one per bucket with a stored minute, oldest first; a bucket the valve was not heard in is left out, never 0.
+  `min` / `max` are the lowest and the highest report of the bucket, `avg` the average of every report in it; bar with
+  two decimals.
 
 ## Consumption
 
