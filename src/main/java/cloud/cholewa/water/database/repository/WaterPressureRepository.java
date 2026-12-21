@@ -45,7 +45,7 @@ public class WaterPressureRepository {
 
     private final DatabaseClient databaseClient;
 
-    public Mono<Void> record(final PressureMinute minute) {
+    public Mono<Void> recordMinute(final PressureMinute minute) {
         return databaseClient.sql(RECORD)
             .bind("at", minute.minute())
             .bind("min", minute.min())

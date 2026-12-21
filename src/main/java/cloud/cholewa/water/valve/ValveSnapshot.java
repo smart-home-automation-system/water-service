@@ -55,12 +55,12 @@ public class ValveSnapshot {
 
     private Mono<Void> pressure() {
         return Mono.fromSupplier(() -> pressureMinutes.takeEnded(LocalDateTime.now(clock)))
-            .flatMap(this::record);
+            .flatMap(this::storeMinutes);
     }
 
-    private Mono<Void> record(final List<PressureMinute> minutes) {
+    private Mono<Void> storeMinutes(final List<PressureMinute> minutes) {
         return Flux.fromIterable(minutes)
-            .concatMap(waterPressureRepository::record)
+            .concatMap(waterPressureRepository::recordMinute)
             .then()
             .onErrorResume(failure -> Mono.fromRunnable(() ->
                 log.warn("The pressure of the water valve could not be stored ({} minutes): {}", minutes.size(),

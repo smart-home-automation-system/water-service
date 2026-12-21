@@ -61,7 +61,7 @@ class ValveSnapshotTest {
 
     @BeforeEach
     void setUp() {
-        when(pressureRepository.record(any())).thenReturn(Mono.empty());
+        when(pressureRepository.recordMinute(any())).thenReturn(Mono.empty());
     }
 
     @Test
@@ -153,16 +153,16 @@ class ValveSnapshotTest {
 
         sut.snapshot().as(StepVerifier::create).verifyComplete();
 
-        verify(pressureRepository).record(
+        verify(pressureRepository).recordMinute(
             new PressureMinute(LocalDateTime.of(2026, 11, 4, 19, 50), 480.0, 495.0, 487.5, 2));
-        verify(pressureRepository, times(1)).record(any());
+        verify(pressureRepository, times(1)).recordMinute(any());
 
         now.set(REPORTED.plusSeconds(60));
         sut.snapshot().as(StepVerifier::create).verifyComplete();
 
-        verify(pressureRepository).record(
+        verify(pressureRepository).recordMinute(
             new PressureMinute(LocalDateTime.of(2026, 11, 4, 19, 51), 500.0, 500.0, 500.0, 1));
-        verify(pressureRepository, times(2)).record(any());
+        verify(pressureRepository, times(2)).recordMinute(any());
     }
 
     //a minute without a report writes no row; a failed write is a WARN and the minute is not written again
@@ -173,12 +173,12 @@ class ValveSnapshotTest {
         verifyNoInteractions(pressureRepository);
 
         minutes.pressure(495.0, REPORTED_AT.minusMinutes(1));
-        when(pressureRepository.record(any())).thenReturn(Mono.error(new IllegalStateException("database down")));
+        when(pressureRepository.recordMinute(any())).thenReturn(Mono.error(new IllegalStateException("database down")));
 
         sut.snapshot().as(StepVerifier::create).verifyComplete();
         sut.snapshot().as(StepVerifier::create).verifyComplete();
 
-        verify(pressureRepository, times(1)).record(any());
+        verify(pressureRepository, times(1)).recordMinute(any());
     }
 
     //the counter and the valve failing never keep the pressure
@@ -192,7 +192,7 @@ class ValveSnapshotTest {
 
         sut.snapshot().as(StepVerifier::create).verifyComplete();
 
-        verify(pressureRepository).record(any());
+        verify(pressureRepository).recordMinute(any());
     }
 
     private void report() {

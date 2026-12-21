@@ -77,7 +77,7 @@ class WaterPressureRepositoryTest {
     //a row a minute, in the kPa of the device and its time of the house
     @Test
     void should_store_a_minute() {
-        record(DAY.plusHours(10), 310.0, 497.0, 434.0, 3);
+        storeMinute(DAY.plusHours(10), 310.0, 497.0, 434.0, 3);
 
         databaseClient.sql("SELECT measured_at, min_kpa, max_kpa, avg_kpa, samples FROM water_pressure_reading")
             .fetch().all()
@@ -91,9 +91,9 @@ class WaterPressureRepositoryTest {
     //bucket without a minute has no point - missing is never 0
     @Test
     void should_answer_the_buckets_that_have_a_minute() {
-        record(DAY.plusMinutes(1), 480.0, 500.0, 490.0, 3);
-        record(DAY.plusMinutes(4), 300.0, 495.0, 450.0, 1);
-        record(DAY.plusMinutes(12), 495.0, 495.0, 495.0, 2);
+        storeMinute(DAY.plusMinutes(1), 480.0, 500.0, 490.0, 3);
+        storeMinute(DAY.plusMinutes(4), 300.0, 495.0, 450.0, 1);
+        storeMinute(DAY.plusMinutes(12), 495.0, 495.0, 495.0, 2);
 
         sut.history(DAY, DAY.plusDays(1), 300).as(StepVerifier::create)
             .assertNext(bucket -> {
@@ -109,10 +109,10 @@ class WaterPressureRepositoryTest {
     //the range includes its start and not its end; a bucket of a day starts at midnight of the house
     @Test
     void should_answer_the_range_from_its_start_up_to_its_end() {
-        record(DAY.minusMinutes(1), 400.0, 400.0, 400.0, 1);
-        record(DAY, 450.0, 450.0, 450.0, 1);
-        record(DAY.plusHours(23).plusMinutes(59), 470.0, 470.0, 470.0, 1);
-        record(DAY.plusDays(1), 490.0, 490.0, 490.0, 1);
+        storeMinute(DAY.minusMinutes(1), 400.0, 400.0, 400.0, 1);
+        storeMinute(DAY, 450.0, 450.0, 450.0, 1);
+        storeMinute(DAY.plusHours(23).plusMinutes(59), 470.0, 470.0, 470.0, 1);
+        storeMinute(DAY.plusDays(1), 490.0, 490.0, 490.0, 1);
 
         sut.history(DAY, DAY.plusDays(1), 86_400).as(StepVerifier::create)
             .expectNext(new PressureBucket(DAY, 450.0, 470.0, 460.0))
@@ -122,9 +122,9 @@ class WaterPressureRepositoryTest {
     //the nightly retention: every minute before the bound, the latest included - none is "the valve as it is now"
     @Test
     void should_delete_the_minutes_before_a_time() {
-        record(DAY.minusDays(1), 400.0, 400.0, 400.0, 1);
-        record(DAY.minusMinutes(1), 400.0, 400.0, 400.0, 1);
-        record(DAY, 450.0, 450.0, 450.0, 1);
+        storeMinute(DAY.minusDays(1), 400.0, 400.0, 400.0, 1);
+        storeMinute(DAY.minusMinutes(1), 400.0, 400.0, 400.0, 1);
+        storeMinute(DAY, 450.0, 450.0, 450.0, 1);
 
         sut.deleteBefore(DAY).as(StepVerifier::create).expectNext(2L).verifyComplete();
 
@@ -147,8 +147,8 @@ class WaterPressureRepositoryTest {
             .verifyComplete();
     }
 
-    private void record(final LocalDateTime minute, final double min, final double max, final double avg,
+    private void storeMinute(final LocalDateTime minute, final double min, final double max, final double avg,
                         final int samples) {
-        sut.record(new PressureMinute(minute, min, max, avg, samples)).as(StepVerifier::create).verifyComplete();
+        sut.recordMinute(new PressureMinute(minute, min, max, avg, samples)).as(StepVerifier::create).verifyComplete();
     }
 }
