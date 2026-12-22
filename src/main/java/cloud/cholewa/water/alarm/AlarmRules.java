@@ -31,9 +31,9 @@ final class AlarmRules {
     private AlarmRules() {
     }
 
-    //pressure - kPa, temperature - degrees C, each fresh or null; heardAt - the newest report of the valve or null;
-    //position - the state of the valve when it is fresh, else null; cause - why it closed, read only while its alert is
-    //due, else null
+    //The readings of a pass. The pressure in kPa and the water temperature in degrees C, each only when fresh. When the
+    //valve was last heard, if ever. The position of the valve only while its state is fresh. Why it closed, read only
+    //while the alert of the closing is due
     record Readings(Double pressure, Double temperature, LocalDateTime heardAt, ValvePosition.Position position,
                     ValvePosition.Cause cause) {
 
