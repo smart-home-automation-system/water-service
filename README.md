@@ -98,6 +98,21 @@ episode says the valve stays closed; a high flow never closes it (a bath). The v
 `on_power_restore` at `none` (the owner's setting): after a power cut its state is what its first
 report says.
 
+**A closed valve is told** (HAS-619) - whoever closed it: the dashboard, the rule above, its button,
+the Shelly app or the device itself. Judged in the same minute pass from the fresh state of
+`boolean:200` (a state not fresh decides nothing - the offline alarm speaks for the valve):
+
+| Alarm | When | Return |
+|---|---|---|
+| Water valve closed | the first report of the closed valve - no waiting time; "found closed" when it was already closed at its first report since the start | the first report of the open valve |
+
+The alert names why, as far as the house knows: the source of a close command of
+`water_valve_command` sent within its 60 s window before the closing (`dashboard`, `rule`), or
+"not by the house". A reminder once a day while it stays closed (a valve closed on purpose for a
+trip does not flood the channel), and one info when it is open again with how long it was closed.
+The technical channel only, no SMS; the episode is stored like the others (`water_alert`, kind
+added by `V12`). A close and a reopen between two passes is not told.
+
 It also drives the **circulation pump of the hot water** (HAS-404, epic HAS-403) - relay 1
 "CIRCULATION" of the same Shelly Uni: the state of the pump and a manual start, a run stopped once
 the return reaches its target or after a time limit; and since HAS-405 the automation - a run on a

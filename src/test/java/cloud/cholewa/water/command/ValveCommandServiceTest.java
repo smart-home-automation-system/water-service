@@ -86,6 +86,7 @@ class ValveCommandServiceTest {
         verify(repository).save(new WaterValveCommandEntity(null, AT, "close", "dashboard", null));
         assertThat(commands.lastConfirmed()).isFalse();
         assertThat(commands.current().pending()).isEqualTo(new ValveCommand(7L, false, "dashboard", AT));
+        assertThat(commands.lastSent()).contains(new ValveCommand(null, false, "dashboard", AT));
     }
 
     //the report of the valve closed confirms it, and its row
@@ -159,6 +160,7 @@ class ValveCommandServiceTest {
 
         verify(repository, never()).save(any());
         assertThat(commands.lastConfirmed()).isNull();
+        assertThat(commands.lastSent()).isEmpty();
     }
 
     //no answer: it may have been carried out - stored and waiting like a taken one, the caller still gets the 502
@@ -173,6 +175,7 @@ class ValveCommandServiceTest {
             .verify();
 
         verify(repository).save(new WaterValveCommandEntity(null, AT, "close", "dashboard", null));
+        assertThat(commands.lastSent()).contains(new ValveCommand(null, false, "dashboard", AT));
         tracker.report(200, BooleanStatus.builder().value(false).build());
         assertThat(commands.lastConfirmed()).isTrue();
     }

@@ -48,13 +48,15 @@ import java.util.stream.Stream;
 //With water.flow.close-on-alarm (off by default, HAS-321) the first alert of a continuous flow or of the empty house
 //closes the valve first (source rule) and says so; an alert sent again keeps what its first said, the valve is never
 //commanded twice for one episode. The high flow never closes it.
-//The regeneration of the softener (HAS-399, SoftenerTracker) excuses the flow it takes from the mains - FlowRules
+//The regeneration of the softener (HAS-399, SoftenerTracker) excuses the flow it takes from the mains - FlowRules.
+//The valve closed (HAS-619) is judged from the fresh state of boolean:200 and ValvePosition (since when); why it closed is
+//read from water_valve_command only while the alert of the closing is due
 @Slf4j
 @Component
 public class AlarmMonitor {
 
     static final Duration LIMIT = Duration.ofSeconds(50);
-    //a confirm the broker gives later than this would be published again with the next pass. Six notices of a pass at
+    //a confirm the broker gives later than this would be published again with the next pass. Seven notices of a pass at
     //most - one of each alarm - would not all fit in the bound of the pass if each hung; the pass is then cut off and
     //what was not published is due with the next one
     static final Duration NOTICE_TIMEOUT = Duration.ofSeconds(10);
@@ -62,6 +64,7 @@ public class AlarmMonitor {
 
     private final ValveRegistry valveRegistry;
     private final ValveTracker valveTracker;
+    private final ValvePosition valvePosition;
     private final FlowTrack flowTrack;
     private final PresenceClient presenceClient;
     private final SoftenerTracker softenerTracker;
@@ -84,6 +87,7 @@ public class AlarmMonitor {
     public AlarmMonitor(
         final ValveRegistry valveRegistry,
         final ValveTracker valveTracker,
+        final ValvePosition valvePosition,
         final FlowTrack flowTrack,
         final PresenceClient presenceClient,
         final SoftenerTracker softenerTracker,
@@ -97,6 +101,7 @@ public class AlarmMonitor {
     ) {
         this.valveRegistry = valveRegistry;
         this.valveTracker = valveTracker;
+        this.valvePosition = valvePosition;
         this.flowTrack = flowTrack;
         this.presenceClient = presenceClient;
         this.softenerTracker = softenerTracker;
@@ -151,20 +156,52 @@ public class AlarmMonitor {
         return Mono.fromSupplier(watch::get)
             .filter(AlarmWatch::loaded)
             .filter(held -> valveRegistry.current().isPresent())
-            .flatMap(held -> occupancy().flatMap(read -> {
-                final LocalDateTime now = now();
-                final House before = house.get();
-                final House known = logged(before, before.read(read, now));
-                house.set(known);
-                final ValveState state = valveTracker.current();
-                final ValveState fresh = state.freshOnly(now, valveProperties.staleAfter());
-                final AlarmRules.Decision valve = AlarmRules.decide(held, readings(state, fresh), now, alarmProperties);
-                final AlarmRules.Decision flow = flow(valve, fresh, known, now);
-                watch.set(flow.next());
-                return Flux.fromStream(Stream.concat(valve.notices().stream(), flow.notices().stream()))
-                    .concatMap(notice -> closing(notice).flatMap(this::send))
-                    .then(Mono.defer(this::store));
-            }));
+            .flatMap(this::pass);
+    }
+
+    private Mono<Void> pass(final AlarmWatch held) {
+        return Mono.zip(occupancy(), cause(held))
+            .flatMap(read -> judge(held, read.getT1(), read.getT2().orElse(null)));
+    }
+
+    private Mono<Void> judge(final AlarmWatch held, final HouseOccupancy read, final ValvePosition.Cause cause) {
+        final LocalDateTime now = now();
+        final House before = house.get();
+        final House known = logged(before, before.read(read, now));
+        house.set(known);
+        final ValveState state = valveTracker.current();
+        final ValveState fresh = state.freshOnly(now, valveProperties.staleAfter());
+        final AlarmRules.Decision valve = AlarmRules.decide(held, readings(state, fresh, now, cause), now,
+            alarmProperties);
+        final AlarmRules.Decision flow = flow(valve, fresh, known, now);
+        watch.set(flow.next());
+        return Flux.fromStream(Stream.concat(valve.notices().stream(), flow.notices().stream()))
+            .concatMap(notice -> closing(notice).flatMap(this::send))
+            .then(Mono.defer(this::store));
+    }
+
+    //why the valve closed - read only while the alert of its closing is due: the first pass that sees it closed, and
+    //every pass after one whose alert did not get through
+    private Mono<Optional<ValvePosition.Cause>> cause(final AlarmWatch held) {
+        return Mono.justOrEmpty(closingToTell(held))
+            .flatMap(valvePosition::cause)
+            .map(Optional::of)
+            .defaultIfEmpty(Optional.empty());
+    }
+
+    private Optional<LocalDateTime> closingToTell(final AlarmWatch held) {
+        final WaterAlertEntity open = held.open().get(Alarm.VALVE_CLOSED);
+        return position(now())
+            .filter(position -> !position.open())
+            .filter(position -> open == null || open.lastToldAt() == null)
+            .map(position -> open == null ? position.since() : open.openedAt());
+    }
+
+    //the position of the valve while its state is fresh; one the tracker does not agree with (a report between the
+    //two reads) waits for the next pass
+    private Optional<ValvePosition.Position> position(final LocalDateTime now) {
+        return Optional.ofNullable(valveTracker.current().freshOnly(now, valveProperties.staleAfter()).open())
+            .flatMap(open -> valvePosition.current().filter(position -> open.value().equals(position.open())));
     }
 
     //whether anybody is at home now; presence-service that cannot be read is not known - never empty
@@ -190,9 +227,10 @@ public class AlarmMonitor {
         return after;
     }
 
-    private static AlarmRules.Readings readings(final ValveState state, final ValveState fresh) {
+    private AlarmRules.Readings readings(final ValveState state, final ValveState fresh, final LocalDateTime now,
+                                         final ValvePosition.Cause cause) {
         return new AlarmRules.Readings(valueOf(fresh.pressure()), valueOf(fresh.temperature()),
-            state.newestReport().orElse(null));
+            state.newestReport().orElse(null), position(now).orElse(null), cause);
     }
 
     //the flow alarms after the alarms of the valve: a defect in them is logged and decides nothing, it never takes the

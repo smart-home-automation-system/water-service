@@ -24,6 +24,7 @@ public class ValveCommands implements ValveListener {
 
     private final WaterValveCommandRepository repository;
     private final AtomicReference<CommandWatch> latest = new AtomicReference<>(CommandWatch.NONE);
+    private final AtomicReference<ValveCommand> lastSent = new AtomicReference<>();
 
     CommandWatch current() {
         return latest.get();
@@ -33,6 +34,20 @@ public class ValveCommands implements ValveListener {
     //report did
     public Boolean lastConfirmed() {
         return latest.get().lastConfirmed();
+    }
+
+    //the newest command sent to the valve since the start, held from its sending - before the valve answered and its row
+    //was stored (HAS-619: why the valve closed); a command the valve refused did nothing and is forgotten
+    void sending(final ValveCommand command) {
+        lastSent.set(command);
+    }
+
+    void refused(final ValveCommand command) {
+        lastSent.compareAndSet(command, null);
+    }
+
+    public Optional<ValveCommand> lastSent() {
+        return Optional.ofNullable(lastSent.get());
     }
 
     public void issued(final ValveCommand command) {

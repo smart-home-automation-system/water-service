@@ -83,13 +83,22 @@ public class ValveCommandService {
     }
 
     private Mono<ValveCommand> send(final WaterValve valve, final boolean open, final String source) {
-        return Mono.fromSupplier(this::now)
-            .flatMap(at -> shellyRpcClient.booleanSet(valve.address(), VALVE, open)
-                .timeout(COMMAND_TIMEOUT)
-                .doOnSubscribe(subscription -> log.info("The water valve {} is commanded to {} by {}", valve.address(),
-                    open ? "open" : "close", source))
-                .then(Mono.defer(() -> taken(new ValveCommand(null, open, source, at))))
-                .onErrorResume(failure -> failed(valve, new ValveCommand(null, open, source, at), failure)));
+        return Mono.fromSupplier(() -> new ValveCommand(null, open, source, now()))
+            .flatMap(command -> sent(valve, command));
+    }
+
+    //held as sent before the call (HAS-619): the valve may report the new state before the call answers and the row is
+    //stored, and the alarm of a closed valve names the command that did it
+    private Mono<ValveCommand> sent(final WaterValve valve, final ValveCommand command) {
+        return shellyRpcClient.booleanSet(valve.address(), VALVE, command.open())
+            .timeout(COMMAND_TIMEOUT)
+            .doOnSubscribe(subscription -> {
+                log.info("The water valve {} is commanded to {} by {}", valve.address(), command.state(),
+                    command.source());
+                valveCommands.sending(command);
+            })
+            .then(Mono.defer(() -> taken(command)))
+            .onErrorResume(failure -> failed(valve, command, failure));
     }
 
     private Mono<ValveCommand> taken(final ValveCommand command) {
@@ -105,6 +114,9 @@ public class ValveCommandService {
         final Integer status = failure instanceof ShellyCallException call ? call.httpStatus() : null;
         log.warn("The water valve {} did not take the command to {} by {}: {}", valve.address(), command.state(),
             command.source(), failure.toString());
+        if (status != null) {
+            valveCommands.refused(command);
+        }
         return Mono.just(command)
             .filter(unanswered -> status == null)
             .flatMap(this::taken)

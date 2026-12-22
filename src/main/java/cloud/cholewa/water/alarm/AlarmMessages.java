@@ -10,12 +10,14 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
-//The words of the alarms of the water valve (HAS-319), English as every alert of the services and in the words of the
-//others (energy-service HAS-332, light-service HAS-264); the look is the owner's call, made on a real message
+//The words of the alarms of the water valve (HAS-319, the valve closed - HAS-619), English as every alert of the services
+//and in the words of the others (energy-service HAS-332, light-service HAS-264); the look is the owner's call, made on a
+//real message
 final class AlarmMessages {
 
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
     private static final int KPA_PER_BAR = 2;
+    private static final String CUT_OFF = " - the water of the house is cut off.";
 
     private AlarmMessages() {
     }
@@ -56,6 +58,42 @@ final class AlarmMessages {
             case OFFLINE -> "Available again: the water valve - out" + span;
             default -> throw unworded(alarm);
         };
+    }
+
+    //the valve closed (HAS-619):
+    //"Water valve closed: since 10:05 (1 min), by a command of the dashboard - the water of the house is cut off."
+    //"Water valve closed: since 10:05 (1 min), not by the house (its button, the Shelly app or the device itself) - ..."
+    //"Water valve found closed: since 10:05 (1 min), at its first report since the start of the service - ..."
+    static String closed(final WaterAlertEntity episode, final LocalDateTime now, final boolean found,
+                         final ValvePosition.Cause cause) {
+        return (found ? "Water valve found closed: " : "Water valve closed: ") + since(episode, now) + ", "
+            + cause(found, cause) + CUT_OFF;
+    }
+
+    //"Water valve still closed: since 10:05 (24 h 0 min) - the water of the house is cut off."
+    static String stillClosed(final WaterAlertEntity episode, final LocalDateTime now) {
+        return "Water valve still closed: " + since(episode, now) + CUT_OFF;
+    }
+
+    //"Water valve open again: closed from 10:05 to 12:20 (2 h 15 min)."
+    static String reopened(final WaterAlertEntity episode) {
+        return "Water valve open again: closed from " + hour(episode.openedAt()) + " to " + hour(episode.closedAt())
+            + " (" + length(episode.openedAt(), episode.closedAt()) + ")" + notTold(episode) + ".";
+    }
+
+    private static String since(final WaterAlertEntity episode, final LocalDateTime now) {
+        return "since " + hour(episode.openedAt()) + " (" + length(episode.openedAt(), now) + ")";
+    }
+
+    private static String cause(final boolean found, final ValvePosition.Cause cause) {
+        if (cause == null || !cause.read()) {
+            return "why is not known - the commands of the valve could not be read";
+        }
+        if (cause.source() != null) {
+            return "by a command of the " + cause.source();
+        }
+        return found ? "at its first report since the start of the service"
+            : "not by the house (its button, the Shelly app or the device itself)";
     }
 
     private static String state(final Alarm alarm, final WaterAlertEntity episode, final LocalDateTime now,

@@ -255,6 +255,36 @@ class WaterBillRepositoryTest {
             .expectError().verify();
     }
 
+    //the kind of the valve closed (HAS-619, V12) is taken
+    @Test
+    void should_take_the_kind_of_the_valve_closed() {
+        alerts.save(new WaterAlertEntity(null, "valve closed", AT, null, null)).as(StepVerifier::create)
+            .expectNextCount(1).verifyComplete();
+    }
+
+    //why the valve closed (HAS-619): the newest close command within the window, both ends included; an open command or
+    //one outside the window names nothing
+    @Test
+    void should_find_the_source_of_the_newest_close_command_within_the_window() {
+        for (final WaterValveCommandEntity command : List.of(
+            new WaterValveCommandEntity(null, AT.minusSeconds(61), "close", "early", null),
+            new WaterValveCommandEntity(null, AT.minusSeconds(60), "close", "rule", null),
+            new WaterValveCommandEntity(null, AT.minusSeconds(10), "close", "dashboard", null),
+            new WaterValveCommandEntity(null, AT.minusSeconds(5), "open", "late", null),
+            new WaterValveCommandEntity(null, AT.plusSeconds(1), "close", "after", null))) {
+            commands.save(command).as(StepVerifier::create).expectNextCount(1).verifyComplete();
+        }
+
+        commands.findCloseSource(AT.minusSeconds(60), AT).as(StepVerifier::create)
+            .expectNext("dashboard")
+            .verifyComplete();
+        commands.findCloseSource(AT.minusSeconds(60), AT.minusSeconds(11)).as(StepVerifier::create)
+            .expectNext("rule")
+            .verifyComplete();
+        commands.findCloseSource(AT.minusSeconds(9), AT).as(StepVerifier::create)
+            .verifyComplete();
+    }
+
     private void reading(final String total, final LocalDateTime measuredAt, final LocalDateTime lastCheckedAt) {
         databaseClient.sql("INSERT INTO water_meter_reading (total_m3, measured_at, last_checked_at) VALUES (:total, :at, :checked)")
             .bind("total", new BigDecimal(total))
