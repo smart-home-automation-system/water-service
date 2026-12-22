@@ -10,7 +10,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 //What the monitor of the alarms decides (HAS-319): no alert before the bound, one at the bound, the reminder every hour,
-//the info on the return, an alert that did not get through - pass by pass, a minute apart
+//the info on the return, an alert that did not get through - pass by pass, a minute apart; the valve closed (HAS-619)
 class AlarmRulesTest {
 
     private static final LocalDateTime T0 = LocalDateTime.of(2026, 11, 5, 10, 0);
@@ -183,6 +183,141 @@ class AlarmRulesTest {
         assertThat(forgotten.next().lastHeard()).isEqualTo(at(10));
         assertThat(forgotten.notices()).isEmpty();
         assertThat(AlarmRules.decide(heard, readings(null, null, null), at(15), PROPERTIES).notices()).hasSize(1);
+    }
+
+    //closed by the dashboard at 10:05, seen by the pass of 10:06: one alert naming the command, opened at 10:05
+    @Test
+    void should_alert_the_valve_closed_by_a_command_naming_its_source() {
+        final AlarmRules.Decision alert = closedPass(loaded(T0), closed(5, false),
+            new ValvePosition.Cause("dashboard", true), 6);
+
+        assertThat(alert.notices()).singleElement().satisfies(notice -> {
+            assertThat(notice.type()).isEqualTo(AlarmRules.Type.ALERT);
+            assertThat(notice.alarm()).isEqualTo(Alarm.VALVE_CLOSED);
+            assertThat(notice.text()).isEqualTo("Water valve closed: since 10:05 (1 min), by a command of the dashboard"
+                + " - the water of the house is cut off.");
+            assertThat(notice.row()).isEqualTo(new WaterAlertEntity(null, "valve closed", at(5), at(6), null));
+        });
+        assertThat(alert.next().open().get(Alarm.VALVE_CLOSED).lastToldAt()).isNull();
+    }
+
+    //no close command within its window: not by the house
+    @Test
+    void should_alert_a_valve_closed_not_by_the_house() {
+        final AlarmRules.Decision alert = closedPass(loaded(T0), closed(5, false), ValvePosition.Cause.NOT_COMMANDED, 6);
+
+        assertThat(alert.notices()).singleElement().satisfies(notice -> assertThat(notice.text()).isEqualTo(
+            "Water valve closed: since 10:05 (1 min), not by the house (its button, the Shelly app or the device itself)"
+                + " - the water of the house is cut off."));
+    }
+
+    //closed at the first report since the start: found closed, an episode all the same
+    @Test
+    void should_alert_a_valve_found_closed_at_its_first_report() {
+        final AlarmRules.Decision alert = closedPass(loaded(T0), closed(1, true), ValvePosition.Cause.NOT_COMMANDED, 1);
+
+        assertThat(alert.notices()).singleElement().satisfies(notice -> {
+            assertThat(notice.text()).isEqualTo("Water valve found closed: since 10:01 (0 min), at its first report since "
+                + "the start of the service - the water of the house is cut off.");
+            assertThat(notice.row().openedAt()).isEqualTo(at(1));
+        });
+    }
+
+    //water_valve_command not read: the cause is not known, never "not by the house"
+    @Test
+    void should_say_the_cause_is_not_known_when_the_commands_were_not_read() {
+        final AlarmRules.Decision alert = closedPass(loaded(T0), closed(5, false), ValvePosition.Cause.NOT_READ, 6);
+
+        assertThat(alert.notices()).singleElement().satisfies(notice -> assertThat(notice.text()).isEqualTo(
+            "Water valve closed: since 10:05 (1 min), why is not known - the commands of the valve could not be read"
+                + " - the water of the house is cut off."));
+    }
+
+    //still closed: nothing within the day after the last telling, the reminder once a day
+    @Test
+    void should_remind_a_valve_still_closed_once_a_day() {
+        final AlarmWatch watch = told(open(Alarm.VALVE_CLOSED, at(5)), at(6));
+
+        assertThat(closedPass(watch, closed(5, false), null, 6 + 24 * 60 - 1).notices()).isEmpty();
+        assertThat(closedPass(watch, closed(5, false), null, 6 + 24 * 60).notices()).singleElement().satisfies(notice -> {
+            assertThat(notice.type()).isEqualTo(AlarmRules.Type.REMINDER);
+            assertThat(notice.text()).isEqualTo(
+                "Water valve still closed: since 10:05 (24 h 1 min) - the water of the house is cut off.");
+            assertThat(notice.row().lastToldAt()).isEqualTo(at(6 + 24 * 60));
+        });
+    }
+
+    //open again at 12:20: an info with how long it was closed, closed at the first report of the open valve
+    @Test
+    void should_tell_the_valve_open_again() {
+        final AlarmWatch watch = told(open(Alarm.VALVE_CLOSED, at(5)), at(6));
+
+        final AlarmRules.Decision back = closedPass(watch, opened(140), null, 141);
+
+        assertThat(back.notices()).singleElement().satisfies(notice -> {
+            assertThat(notice.type()).isEqualTo(AlarmRules.Type.INFO);
+            assertThat(notice.text()).isEqualTo("Water valve open again: closed from 10:05 to 12:20 (2 h 15 min).");
+            assertThat(notice.row().closedAt()).isEqualTo(at(140));
+        });
+    }
+
+    //an alert that did not get through is tried with every pass, and the return says so
+    @Test
+    void should_try_the_alert_of_a_closed_valve_again_and_name_it_at_the_return() {
+        final AlarmWatch watch = open(Alarm.VALVE_CLOSED, at(5));
+
+        assertThat(closedPass(watch, closed(5, false), new ValvePosition.Cause("rule", true), 8).notices())
+            .singleElement().satisfies(notice -> {
+                assertThat(notice.type()).isEqualTo(AlarmRules.Type.ALERT);
+                assertThat(notice.text()).isEqualTo("Water valve closed: since 10:05 (3 min), by a command of the rule"
+                    + " - the water of the house is cut off.");
+            });
+        assertThat(closedPass(watch, opened(9), null, 10).notices()).singleElement().satisfies(notice ->
+            assertThat(notice.text()).isEqualTo(
+                "Water valve open again: closed from 10:05 to 10:09 (4 min), the alert did not get through."));
+    }
+
+    //a state not fresh decides nothing: no alert, no reminder, no return
+    @Test
+    void should_decide_nothing_of_the_valve_while_its_state_is_not_fresh() {
+        assertThat(closedPass(loaded(T0), null, null, 6).notices()).isEmpty();
+        assertThat(closedPass(loaded(T0), null, null, 6).next().open()).doesNotContainKey(Alarm.VALVE_CLOSED);
+
+        final AlarmWatch watch = told(open(Alarm.VALVE_CLOSED, at(5)), at(6));
+        final AlarmRules.Decision stale = closedPass(watch, null, null, 6 + 48 * 60);
+        assertThat(stale.notices()).isEmpty();
+        assertThat(stale.next().open()).containsKey(Alarm.VALVE_CLOSED);
+    }
+
+    //an episode read back after a restart, told already: the valve still closed is not alerted again (the found-closed
+    //position of the new pod included), its return is told
+    @Test
+    void should_take_up_a_closed_valve_after_a_restart() {
+        final AlarmWatch restarted = told(open(Alarm.VALVE_CLOSED, at(5)), at(6));
+
+        assertThat(closedPass(restarted, closed(30, true), null, 31).notices()).isEmpty();
+        assertThat(closedPass(restarted, opened(40), null, 41).notices()).singleElement().satisfies(notice ->
+            assertThat(notice.text()).isEqualTo("Water valve open again: closed from 10:05 to 10:40 (35 min)."));
+    }
+
+    //nothing to tell of a valve that stays open
+    @Test
+    void should_raise_nothing_while_the_valve_is_open() {
+        assertThat(closedPass(loaded(T0), opened(0), null, 10).notices()).isEmpty();
+    }
+
+    private static AlarmRules.Decision closedPass(final AlarmWatch watch, final ValvePosition.Position position,
+                                                  final ValvePosition.Cause cause, final int minute) {
+        return AlarmRules.decide(watch, new AlarmRules.Readings(MAINS, WARM, at(minute), position, cause), at(minute),
+            PROPERTIES);
+    }
+
+    private static ValvePosition.Position closed(final int minute, final boolean found) {
+        return new ValvePosition.Position(false, at(minute), found);
+    }
+
+    private static ValvePosition.Position opened(final int minute) {
+        return new ValvePosition.Position(true, at(minute), false);
     }
 
     private static AlarmRules.Decision decide(final AlarmWatch watch, final Double pressure, final Double temperature,

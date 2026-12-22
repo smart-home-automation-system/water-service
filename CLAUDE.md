@@ -9,7 +9,7 @@ the consumption by day, week, month and year on `GET /home/water/consumption`; s
 the waterworks compared with what the house measured, and the daily history imported from the Shelly cloud; since HAS-319
 the alarms of the mains, the valve and frost, and since HAS-320 those of the flow - high, continuous, in an empty house; since
 HAS-404 the circulation pump of the hot water (relay 1 of the Shelly Uni): its state and a manual start, and since HAS-405 its
-automation (the motion and the lights of the bathrooms, comfort windows); since HAS-397 the water softener, read from the iQua cloud, and since HAS-398 its history, days and regenerations, since HAS-399 its alerts - and its regeneration no longer raises the flow alarms, since HAS-400 a regeneration on demand, since HAS-401 its live flow; since HAS-618 the history of the pressure of the valve by the minute.
+automation (the motion and the lights of the bathrooms, comfort windows); since HAS-397 the water softener, read from the iQua cloud, and since HAS-398 its history, days and regenerations, since HAS-399 its alerts - and its regeneration no longer raises the flow alarms, since HAS-400 a regeneration on demand, since HAS-401 its live flow; since HAS-618 the history of the pressure of the valve by the minute, and since HAS-619 an alert when the valve is found closed.
 
 Part of the smart-home-automation-system organization — org-wide conventions, the
 repository map and working rules come from the workspace-level context
@@ -17,7 +17,7 @@ repository map and working rules come from the workspace-level context
 repository themselves; Claude's default role here is analysis, code review and security
 review - the owner had Claude implement the readings of the water valve (HAS-316), the consumption
 (HAS-317), the bills (HAS-318), the alarms (HAS-319, HAS-320), the command of the valve (HAS-321) and the circulation pump
-(HAS-404, HAS-405), the water softener (HAS-397 - HAS-401) and the pressure history (HAS-618) and reviews them
+(HAS-404, HAS-405), the water softener (HAS-397 - HAS-401) the pressure history (HAS-618) and the alert of the valve closed (HAS-619) and reviews them
 in IntelliJ.
 
 ## Role in the system
@@ -473,6 +473,36 @@ in IntelliJ.
     - **Rehearsed** (2026-12-21): the released 0.19.0 image applied V1-V10 on a throwaway PostgreSQL 16 with SSL (a user
       with `USAGE, CREATE` on `public` only), the new jar V11; with a year of minutes (526 000 rows) a day answered in
       0.02 s (282 buckets of 5 min, a 30-minute gap left out) and a year in days in 0.26 s.
+  - **The valve closed** (HAS-619, `Alarm.VALVE_CLOSED`, `ValvePosition`, V12 - the kind of `water_alert`) - a closed
+    valve cuts the water of the whole house, whoever closed it; what is easy to break:
+    - **Judged in the minute pass of `AlarmMonitor` from the fresh state of `boolean:200`** (`water.valve.stale-after`) by
+      `AlarmRules` (no I/O). A state not fresh decides nothing - no alert, no reminder, no return: a valve that left raises
+      only the offline alarm. No waiting time: a closed valve is a definite report, not a wavering measurement.
+    - **`ValvePosition`** (a `ValveListener`) keeps since when the valve is in its state - **the first report of it**, as the
+      time of a report moves with the RPC read of every minute; `found` when no other state was reported before it since the
+      start (or the last will, or another valve). The pass takes it only while the tracker agrees with it. The episode opens
+      at the first report of the closed valve, closes at the first report of the open one; a close and a reopen between two
+      passes is not told (owner, 2026-12-21).
+    - **Why it closed**: a close command sent within `ValveCommand.WINDOW` (60 s) up to the closing, both ends included -
+      first the one this pod sent (`ValveCommands.lastSent`, held from its sending: the valve may report before the call
+      answers and the row is stored, and a row that failed is never stored; a command the valve refused is forgotten), else the
+      newest of `water_valve_command` (`WaterValveCommandRepository.findCloseSource`) - `dashboard`, `rule`;
+      none is "not by the house (its button, the Shelly app or the device itself)", a valve found closed with none "at its
+      first report since the start". **Read only while the alert is due** (the first pass that sees the valve closed, every
+      pass after one whose alert did not get through), cut off after 10 s; a failed read is "why is not known", never "not
+      by the house".
+    - **Notices** through the `NotificationPublisher` of the alarms, the technical channel, no SMS: the alert (error) within
+      about a minute of the closing, a reminder **once a day** (`AlarmRules.DAILY`, as the salt - a valve closed on purpose
+      for a trip must not flood the channel), an info at the reopening with how long it was closed. Publish-then-hold and the
+      retries of the other alarms; an open episode is read back after a restart, so a restart neither repeats the alert nor
+      forgets the return (an episode read back is closed at the first open report the new pod sees, or at that pass when
+      that report is older than the episode). A pass carries seven notices at most - should they all hang, the pass ends at
+      its bound (50 s) and the rest is due with the next.
+    - No change of the API: `GET /valve` serves the state already.
+    - **Rehearsed** (2026-12-22): the released 0.20.0 image applied V1-V11 on a throwaway PostgreSQL 16 with SSL (a user with
+      `USAGE, CREATE` on `public` only, profiles `home,test` - nothing scheduled, every device at `localhost:1`), open rows of
+      `frost` and `softener offline` and a close command stored; the new jar applied V12 - the rows kept, `valve closed`
+      taken, an unknown kind refused, the query of the cause answering `dashboard`.
   - **Rehearsed** (2026-11-04): the released 0.6.1 image applied V1-V2 on a throwaway PostgreSQL with SSL (a user
     with `USAGE, CREATE` on `public` only), the new jar V3 with the real valve and the registry through a
     port-forward, no broker: `/valve` answered the valve within 10 s, a row of the counter a change, the same

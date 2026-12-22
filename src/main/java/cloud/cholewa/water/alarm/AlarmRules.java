@@ -16,16 +16,30 @@ import java.util.Optional;
 //  the first of them - one alert; a reminder every reminderEvery; at or above the bound in every pass for the same time
 //  is the return - an info, closed at the first of them (a temperature wavering about 3 degrees would otherwise alert
 //  and return every few minutes). A value not known (not fresh) is never low: it breaks both counts, closes nothing.
+//- The valve closed (HAS-619): a fresh report of the closed valve opens an episode at the first report of that state -
+//  one alert, naming the close command that did it (or none: not by the house), or that the valve was found closed; a
+//  reminder once a day while it stays closed (a valve closed on purpose for a trip must not flood the channel); a fresh
+//  report of the open valve closes it at the first report of that state - an info with how long it was closed. A state
+//  not fresh decides nothing: no alert, no reminder, no return - a valve that left raises only the offline alarm.
 //An alert that did not get through is tried again with every pass, and one that never did is named so by the return.
 //The opening of an episode is held at once; what a notice changes (told, closed) only once it was published - the
 //monitor applies the row of a notice it published
 final class AlarmRules {
 
+    static final Duration DAILY = Duration.ofDays(1);
+
     private AlarmRules() {
     }
 
-    //pressure - kPa, temperature - degrees C, each fresh or null; heardAt - the newest report of the valve or null
-    record Readings(Double pressure, Double temperature, LocalDateTime heardAt) {
+    //pressure - kPa, temperature - degrees C, each fresh or null; heardAt - the newest report of the valve or null;
+    //position - the state of the valve when it is fresh, else null; cause - why it closed, read only while its alert is
+    //due, else null
+    record Readings(Double pressure, Double temperature, LocalDateTime heardAt, ValvePosition.Position position,
+                    ValvePosition.Cause cause) {
+
+        Readings(final Double pressure, final Double temperature, final LocalDateTime heardAt) {
+            this(pressure, temperature, heardAt, null, null);
+        }
     }
 
     record Decision(AlarmWatch next, List<Notice> notices) {
@@ -46,6 +60,7 @@ final class AlarmRules {
         next = offline(next, now, properties, notices);
         next = threshold(next, Alarm.NO_MAINS, readings.pressure(), now, properties, notices);
         next = threshold(next, Alarm.FROST, readings.temperature(), now, properties, notices);
+        next = closed(next, readings, now, notices);
         return new Decision(next, List.copyOf(notices));
     }
 
@@ -103,6 +118,50 @@ final class AlarmRules {
         final WaterAlertEntity opened = opened(alarm, since);
         notices.add(alert(alarm, opened, now, value, properties));
         return held.uncounted(alarm).with(alarm, opened);
+    }
+
+    //the valve closed - judged only from a fresh state
+    private static AlarmWatch closed(final AlarmWatch held, final Readings readings, final LocalDateTime now,
+                                     final List<Notice> notices) {
+        final ValvePosition.Position position = readings.position();
+        if (position == null) {
+            return held;
+        }
+        final WaterAlertEntity open = held.open().get(Alarm.VALVE_CLOSED);
+        if (!position.open() && open == null) {
+            final WaterAlertEntity opened = opened(Alarm.VALVE_CLOSED, position.since());
+            notices.add(closedAlert(opened, now, position, readings.cause()));
+            return held.with(Alarm.VALVE_CLOSED, opened);
+        }
+        if (!position.open()) {
+            closedDue(open, now, position, readings.cause()).ifPresent(notices::add);
+            return held;
+        }
+        if (open != null) {
+            //the first report of the open valve; one older than the episode - the valve opened and closed again before
+            //the episode was read back - is no time of its return, now is
+            final LocalDateTime reopenedAt = position.since().isAfter(open.openedAt()) ? position.since() : now;
+            final WaterAlertEntity closed = open.closed(reopenedAt);
+            notices.add(new Notice(Type.INFO, Alarm.VALVE_CLOSED, AlarmMessages.reopened(closed), closed));
+        }
+        return held;
+    }
+
+    private static Optional<Notice> closedDue(final WaterAlertEntity open, final LocalDateTime now,
+                                              final ValvePosition.Position position, final ValvePosition.Cause cause) {
+        if (open.lastToldAt() == null) {
+            return Optional.of(closedAlert(open, now, position, cause));
+        }
+        return open.lastToldAt().plus(DAILY).isAfter(now)
+            ? Optional.empty()
+            : Optional.of(new Notice(Type.REMINDER, Alarm.VALVE_CLOSED, AlarmMessages.stillClosed(open, now),
+                open.told(now)));
+    }
+
+    private static Notice closedAlert(final WaterAlertEntity open, final LocalDateTime now,
+                                      final ValvePosition.Position position, final ValvePosition.Cause cause) {
+        return new Notice(Type.ALERT, Alarm.VALVE_CLOSED, AlarmMessages.closed(open, now, position.found(), cause),
+            open.told(now));
     }
 
     //the alert again while it has not got through, or the reminder when it is due

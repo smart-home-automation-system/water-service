@@ -15,4 +15,9 @@ public interface WaterValveCommandRepository extends ReactiveCrudRepository<Wate
     @Modifying
     @Query("UPDATE water_valve_command SET confirmed_at = :at WHERE id = :id AND confirmed_at IS NULL")
     Mono<Integer> confirm(Long id, LocalDateTime at);
+
+    //the source of the newest close command sent from - to, both included (HAS-619: why the valve closed); empty when none
+    @Query("SELECT source FROM water_valve_command WHERE state = 'close' AND commanded_at BETWEEN :from AND :to "
+        + "ORDER BY commanded_at DESC, id DESC LIMIT 1")
+    Mono<String> findCloseSource(LocalDateTime from, LocalDateTime to);
 }

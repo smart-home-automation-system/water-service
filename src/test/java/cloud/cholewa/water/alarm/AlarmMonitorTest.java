@@ -1,11 +1,14 @@
 package cloud.cholewa.water.alarm;
 
 import cloud.cholewa.commons.notification.NotificationPublisher;
+import cloud.cholewa.shelly.model.BooleanStatus;
 import cloud.cholewa.shelly.model.NumberStatus;
 import cloud.cholewa.shelly.model.ObjectStatus;
 import cloud.cholewa.water.command.ValveCommandService;
+import cloud.cholewa.water.command.ValveCommands;
 import cloud.cholewa.water.database.model.WaterAlertEntity;
 import cloud.cholewa.water.database.repository.WaterAlertRepository;
+import cloud.cholewa.water.database.repository.WaterValveCommandRepository;
 import cloud.cholewa.water.infrastructure.error.ValveException;
 import cloud.cholewa.water.model.ValveCommandReply;
 import cloud.cholewa.water.presence.PresenceClient;
@@ -41,7 +44,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-//The monitor of the alarms (HAS-319, HAS-320): the open episodes read before anything is decided, a failing publish swallowed and
+//The monitor of the alarms (HAS-319, HAS-320, HAS-619): the open episodes read before anything is decided, a failing publish swallowed and
 //tried again, the rows stored, every pass bounded
 class AlarmMonitorTest {
 
@@ -76,7 +79,9 @@ class AlarmMonitorTest {
     };
     private final ValveRegistry registry = mock(ValveRegistry.class);
     private final FlowTrack flowTrack = new FlowTrack(FLOW, VALVE);
-    private final ValveTracker tracker = new ValveTracker(clock, flowTrack);
+    private final WaterValveCommandRepository commands = mock(WaterValveCommandRepository.class);
+    private final ValvePosition valvePosition = new ValvePosition(commands, new ValveCommands(commands));
+    private final ValveTracker tracker = new ValveTracker(clock, flowTrack, valvePosition);
     private final PresenceClient presenceClient = mock(PresenceClient.class);
     private final SoftenerTracker softenerTracker = new SoftenerTracker();
     private final ValveCommandService commandService = mock(ValveCommandService.class);
@@ -98,8 +103,8 @@ class AlarmMonitorTest {
     }
 
     private AlarmMonitor monitor(final FlowProperties flow) {
-        return new AlarmMonitor(registry, tracker, flowTrack, presenceClient, softenerTracker, commandService, repository,
-            publisher, PROPERTIES, flow, VALVE, clock);
+        return new AlarmMonitor(registry, tracker, valvePosition, flowTrack, presenceClient, softenerTracker, commandService,
+            repository, publisher, PROPERTIES, flow, VALVE, clock);
     }
 
     //close-on-alarm (HAS-321): the first alert of a continuous flow closes the valve and says so - once an episode,
@@ -226,6 +231,48 @@ class AlarmMonitorTest {
             "Continuous water flow: running without a pause since 10:00 (30 min), 2.5 l/min now.");
     }
 
+    //closed by the dashboard at 10:03: the next pass alerts with the source of the command sent within its window, the
+    //commands read once - not while the alert is told; open again at 10:20: the info
+    @Test
+    void should_alert_the_valve_closed_by_a_command_and_tell_its_return() {
+        when(commands.findCloseSource(T0.plusMinutes(3).minus(Duration.ofSeconds(60)), T0.plusMinutes(3)))
+            .thenReturn(Mono.just("dashboard"));
+
+        passWithValve(true, 0);
+        passWithValve(false, 3);
+        passWithValve(false, 4);
+        passWithValve(true, 20);
+
+        verify(publisher).publishAlert("Water valve closed: since 10:03 (0 min), by a command of the dashboard"
+            + " - the water of the house is cut off.");
+        verify(publisher).publishInfo("Water valve open again: closed from 10:03 to 10:20 (17 min).");
+        verify(commands, times(1)).findCloseSource(any(), any());
+        assertThat(sut.current().open()).doesNotContainKey(Alarm.VALVE_CLOSED);
+    }
+
+    //the valve already closed at its first report: found closed; a failed read of the commands says the cause is not known
+    @Test
+    void should_alert_a_valve_found_closed_when_the_commands_are_not_read() {
+        when(commands.findCloseSource(any(), any())).thenReturn(Mono.error(new IllegalStateException("database down")));
+
+        passWithValve(false, 2);
+
+        verify(publisher).publishAlert("Water valve found closed: since 10:02 (0 min), why is not known - the commands of"
+            + " the valve could not be read - the water of the house is cut off.");
+        assertThat(sut.current().open().get(Alarm.VALVE_CLOSED).id()).isEqualTo(5L);
+    }
+
+    //a state not fresh reads no command and decides nothing
+    @Test
+    void should_read_no_command_while_the_state_of_the_valve_is_not_fresh() {
+        at(0);
+        tracker.report(200, BooleanStatus.builder().value(false).build());
+        passesWithPressure(490.0, 6, 7);
+
+        verify(commands, never()).findCloseSource(any(), any());
+        verify(publisher, never()).publishAlert(anyString());
+    }
+
     //no mains water for five minutes: one alert, stored as told
     @Test
     void should_alert_publish_and_store() {
@@ -343,6 +390,13 @@ class AlarmMonitorTest {
             tracker.report(200, NumberStatus.builder().value(cubicMetres).build());
             sut.check().as(StepVerifier::create).verifyComplete();
         }
+    }
+
+    //a pass at 10:00 + minute, the valve reporting its state before it
+    private void passWithValve(final boolean open, final int minute) {
+        at(minute);
+        tracker.report(200, BooleanStatus.builder().value(open).build());
+        sut.check().as(StepVerifier::create).verifyComplete();
     }
 
     private void at(final int minute) {
